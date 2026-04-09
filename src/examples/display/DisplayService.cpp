@@ -1,104 +1,5 @@
 #include <examples/display/DisplayService.h>
 
-namespace {
-
-bool i2cProbeAddress(uint8_t addr) {
-  Wire.beginTransmission(addr);
-  return Wire.endTransmission() == 0;
-}
-
-uint8_t discoverHd44780Backpack() {
-  static const uint8_t kCandidates[] = {0x27, 0x3F, 0x38, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26};
-  for (size_t i = 0; i < sizeof(kCandidates); i++) {
-    uint8_t a = kCandidates[i];
-    if (i2cProbeAddress(a)) {
-      return a;
-    }
-  }
-  return 0;
-}
-
-void logI2cBusScan() {
-  Serial.print(F("[Display] I2C scan: "));
-  int found = 0;
-  for (uint8_t a = 8; a < 120; a++) {
-    if (i2cProbeAddress(a)) {
-      Serial.printf("0x%02X ", (unsigned)a);
-      found++;
-    }
-  }
-  if (found == 0) {
-    Serial.print(F("(none)"));
-  }
-  Serial.println();
-}
-
-}  // namespace
-
-void DisplayService::recreateLcd(uint8_t i2cAddr) {
-  delete _lcd;
-  _lcd = nullptr;
-
-  int st = -1;
-  const char* profile = nullptr;
-
-  _lcd = new hd44780_I2Cexp(i2cAddr);
-  st = _lcd->begin(16, 2);
-  if (st == 0) {
-    profile = "I2C autoconfig";
-  }
-
-  if (st != 0) {
-    Serial.printf("[Display] LCD autoconfig begin status=%d, trying LCM1602…\n", st);
-    delete _lcd;
-    _lcd = new hd44780_I2Cexp(i2cAddr, I2Cexp_BOARD_LCM1602);
-    st = _lcd->begin(16, 2);
-    if (st == 0) {
-      profile = "LCM1602";
-    }
-  }
-
-  if (st != 0) {
-    Serial.printf("[Display] LCM1602 begin status=%d, trying YWROBOT…\n", st);
-    delete _lcd;
-    _lcd = new hd44780_I2Cexp(i2cAddr, I2Cexp_BOARD_YWROBOT);
-    st = _lcd->begin(16, 2);
-    if (st == 0) {
-      profile = "YWROBOT";
-    }
-  }
-
-  if (st != 0) {
-    Serial.printf("[Display] YWROBOT begin status=%d, trying GYI2CLCD…\n", st);
-    delete _lcd;
-    _lcd = new hd44780_I2Cexp(i2cAddr, I2Cexp_BOARD_GYI2CLCD);
-    st = _lcd->begin(16, 2);
-    if (st == 0) {
-      profile = "GY-I2CLCD";
-    }
-  }
-
-  if (st != 0) {
-    Serial.printf("[Display] GYI2CLCD begin status=%d, trying MJKDZ…\n", st);
-    delete _lcd;
-    _lcd = new hd44780_I2Cexp(i2cAddr, I2Cexp_BOARD_MJKDZ);
-    st = _lcd->begin(16, 2);
-    if (st == 0) {
-      profile = "MJKDZ";
-    }
-  }
-
-  if (st != 0) {
-    Serial.printf("[Display] All hd44780 backpack profiles failed (last status=%d)\n", st);
-    delete _lcd;
-    _lcd = nullptr;
-    return;
-  }
-
-  Serial.printf("[Display] LCD OK (%s)\n", profile);
-  _lcd->backlight();
-}
-
 DisplayService::DisplayService(AsyncWebServer* server,
                                      SecurityManager* securityManager,
                                      AsyncMqttClient* mqttClient
@@ -152,27 +53,13 @@ DisplayService::DisplayService(AsyncWebServer* server,
   _wsClient->onEvent([this](WStype_t type, uint8_t* payload, size_t length) {
     if (type == WStype_TEXT) {
       DynamicJsonDocument doc(256);
-      DeserializationError err = deserializeJson(doc, payload, length);
-      String lineText;
-      if (!err) {
-        if (doc.containsKey("last_line") && !doc["last_line"].isNull()) {
-          lineText = doc["last_line"].as<String>();
-        } else if (doc.containsKey("line") && !doc["line"].isNull()) {
-          lineText = doc["line"].as<String>();
-        }
-      }
-      if (lineText.isEmpty() && length > 0) {
-        lineText = String(reinterpret_cast<const char*>(payload), length);
-        lineText.trim();
-      }
-      if (lineText.length() > 0) {
-        onSerialDataReceived(lineText, "websocket");
-      }
+      deserializeJson(doc, payload, length);
+      const char* lastLine = doc["last_line"] | "";
+      onSerialDataReceived(String(lastLine), "websocket");
     } else if (type == WStype_CONNECTED) {
       Serial.println("[Display] WebSocket bridge connected");
     } else if (type == WStype_DISCONNECTED) {
       Serial.println("[Display] WebSocket bridge disconnected");
-      _lastWsReconnectAttemptMs = millis();
     }
   });
   
@@ -193,7 +80,7 @@ DisplayService::DisplayService(AsyncWebServer* server,
 
   // configure update handler to update LCD state for ALL channels
   // Origin tracking prevents feedback loops automatically
-  addUpdateHandler([&](const String& originId) { onConfigUpdated(originId); }, false);
+  addUpdateHandler([&](const String& originId) { onConfigUpdated(); }, false);
 }
 
 void DisplayService::begin() {
@@ -210,78 +97,38 @@ void DisplayService::begin() {
   _state.serialMqttTopic = "";
   _state.serialBleServiceUuid = "";
   _state.serialBleCharUuid = "";
-
-#if defined(DISPLAY_I2C_SDA) && defined(DISPLAY_I2C_SCL)
-  Wire.begin(DISPLAY_I2C_SDA, DISPLAY_I2C_SCL);
-#else
-  Wire.begin();
-#endif
-  Wire.setClock(80000);
-  logI2cBusScan();
-
-  uint8_t lcdAddr = discoverHd44780Backpack();
-#if defined(DISPLAY_I2C_SDA) && defined(DISPLAY_I2C_SCL)
-  if (lcdAddr == 0) {
-    Serial.println(
-        F("[Display] No LCD backpack on configured SDA/SCL — retrying GPIO21 (SDA) / GPIO22 (SCL)"));
-    Wire.begin(21, 22);
-    Wire.setClock(80000);
-    logI2cBusScan();
-    lcdAddr = discoverHd44780Backpack();
-  }
-#endif
-  if (lcdAddr != 0) {
-    _state.i2cAddress = lcdAddr;
-    Serial.printf("[Display] Using LCD at I2C 0x%02X\n", (unsigned)lcdAddr);
-  } else {
-    Serial.println(F("[Display] WARN: no I2C ACK from known LCD addresses; trying default 0x27"));
-  }
-
-  delay(200);
-
-  recreateLcd(_state.i2cAddress);
-
-  Serial.println(
-      F("[Display] If text is still wrong, turn the blue contrast pot; add 4.7k pull-ups on SDA/SCL if needed."));
-
-  // Display welcome message and apply bridge mode from stored state (if any)
-  onConfigUpdated("");
+  
+  // Initialize LCD with current I2C address
+  _lcd = new LiquidCrystal_I2C(_state.i2cAddress, 16, 2);
+  _lcd->init();
+  _lcd->backlight();
+  
+  // Display welcome message
+  onConfigUpdated();
 }
 
 void DisplayService::loop() {
   if (_wsClient) {
     _wsClient->loop();
   }
-
-  DisplayState bridgeState = _state;
-  if (bridgeState.bridgeMode == "websocket" && _wsClient && !bridgeState.serialDeviceIP.isEmpty() &&
-      !_wsClient->isConnected() && (millis() - _lastWsReconnectAttemptMs >= 5000UL)) {
-    Serial.println(F("[Display] WebSocket bridge reconnecting..."));
-    connectWebSocketBridge();
-  }
 }
 
-void DisplayService::onConfigUpdated(const String& originId) {
+void DisplayService::onConfigUpdated() {
   if (_lcd == nullptr) {
     return;
   }
   
   DisplayState state = _state;
   
-  // Handle I2C address change (requires reinit); skip first pass (LCD just created in begin()).
-  static uint8_t lastAddress = 0;
-  static bool addressSeeded = false;
-  if (!addressSeeded) {
+  // Handle I2C address change (requires reinit)
+  static uint8_t lastAddress = 0x27;
+  if (state.i2cAddress != lastAddress) {
+    delete _lcd;
+    _lcd = new LiquidCrystal_I2C(state.i2cAddress, 16, 2);
+    _lcd->init();
     lastAddress = state.i2cAddress;
-    addressSeeded = true;
-  } else if (state.i2cAddress != lastAddress) {
-    recreateLcd(state.i2cAddress);
-    lastAddress = state.i2cAddress;
-    if (_lcd == nullptr) {
-      return;
-    }
   }
-
+  
   // Update display content
   _lcd->clear();
   _lcd->setCursor(0, 0);
@@ -296,10 +143,8 @@ void DisplayService::onConfigUpdated(const String& originId) {
     _lcd->noBacklight();
   }
   
-  // Live serial/scale lines must not re-run bridge setup (would drop the WebSocket every packet).
-  if (originId != "serial_bridge") {
-    handleBridgeModeChange();
-  }
+  // Handle Serial bridge mode changes
+  handleBridgeModeChange();
 }
 
 void DisplayService::configureMqtt() {
@@ -348,43 +193,28 @@ void DisplayService::configureBle() {
 
 // Serial bridge implementation
 
-void DisplayService::normalizeSerialPayload(const String& raw, String& line1, String& line2) {
-  String cleaned = raw;
-  cleaned.trim();
-  cleaned.replace("\r", " ");
-  cleaned.replace("\n", " ");
-  while (cleaned.indexOf("  ") >= 0) {
-    cleaned.replace("  ", " ");
-  }
-  cleaned.trim();
-
-  line1 = cleaned.substring(0, 16);
-  line2 = cleaned.length() > 16 ? cleaned.substring(16, 32) : "";
-  while (line1.length() < 16) {
-    line1 += ' ';
-  }
-  while (line2.length() < 16) {
-    line2 += ' ';
-  }
-}
-
 void DisplayService::onSerialDataReceived(const String& lastLine, const char* source) {
   Serial.printf("[Display] Received from %s: %s\n", source, lastLine.c_str());
-
-  String l1;
-  String l2;
-  normalizeSerialPayload(lastLine, l1, l2);
-
-  update(
-      [&](DisplayState& state) {
-        if (state.line1 == l1 && state.line2 == l2) {
-          return StateUpdateResult::UNCHANGED;
-        }
-        state.line1 = l1;
-        state.line2 = l2;
-        return StateUpdateResult::CHANGED;
-      },
-      "serial_bridge");
+  
+  // Split line across two rows if needed (16 chars per row)
+  _state.line1 = lastLine.substring(0, 16);
+  _state.line2 = lastLine.length() > 16 ? lastLine.substring(16, 32) : "";
+  
+  // Pad with spaces to clear previous content
+  while (_state.line1.length() < 16) _state.line1 += " ";
+  while (_state.line2.length() < 16) _state.line2 += " ";
+  
+  // Update LCD
+  if (_lcd != nullptr) {
+    _lcd->clear();
+    _lcd->setCursor(0, 0);
+    _lcd->print(_state.line1);
+    _lcd->setCursor(0, 1);
+    _lcd->print(_state.line2);
+  }
+  
+  // Broadcast state update to all channels
+  update([](DisplayState& state) { return StateUpdateResult::CHANGED; }, "serial_bridge");
 }
 
 void DisplayService::handleBridgeModeChange() {
@@ -417,9 +247,7 @@ void DisplayService::connectWebSocketBridge() {
     Serial.println("[Display] Cannot connect WS bridge: no IP configured");
     return;
   }
-
-  _lastWsReconnectAttemptMs = millis();
-
+  
   String wsPath = "/ws/serial";
   _wsClient->begin(
     state.serialDeviceIP.c_str(),

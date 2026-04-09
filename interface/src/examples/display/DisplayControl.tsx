@@ -37,9 +37,7 @@ const DisplayControl: FC = () => {
 
   const { data: wsData, updateData: updateWsData } = useWs<DisplayData>(DISPLAY_SOCKET_PATH);
 
-  // WebSocket: show REST snapshot until the socket delivers state (avoids empty preview if first WS frame is late).
-  const data =
-    controlState.mode === 'rest' ? restData : (wsData ?? restData);
+  const data = controlState.mode === 'rest' ? restData : wsData;
   const setData = controlState.mode === 'rest' ? setRestData : updateWsData;
 
   if (!data) {
@@ -59,9 +57,6 @@ const DisplayControl: FC = () => {
   const handleModeChange = (event: React.SyntheticEvent, newMode: 'rest' | 'websocket') => {
     setControlState({ mode: newMode });
     if (newMode === 'rest' && !restData) {
-      loadRestData();
-    }
-    if (newMode === 'websocket' && !restData) {
       loadRestData();
     }
   };

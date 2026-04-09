@@ -1,7 +1,5 @@
 #include <WiFiSettingsService.h>
 
-#include <cstring>
-
 WiFiSettingsService::WiFiSettingsService(AsyncWebServer* server, FS* fs, SecurityManager* securityManager) :
     _httpEndpoint(WiFiSettings::read, WiFiSettings::update, this, server, WIFI_SETTINGS_SERVICE_PATH, securityManager),
     _fsPersistence(WiFiSettings::read, WiFiSettings::update, this, fs, WIFI_SETTINGS_FILE),
@@ -36,19 +34,6 @@ WiFiSettingsService::WiFiSettingsService(AsyncWebServer* server, FS* fs, Securit
 
 void WiFiSettingsService::begin() {
   _fsPersistence.readFromFS();
-
-#if FACTORY_WIFI_OVERRIDE_STORED
-  if (strlen(FACTORY_WIFI_SSID) > 0) {
-    updateWithoutPropagation([&](WiFiSettings& settings) {
-      settings.ssid = FACTORY_WIFI_SSID;
-      settings.password = FACTORY_WIFI_PASSWORD;
-      settings.hostname = SettingValue::format(FACTORY_WIFI_HOSTNAME);
-      return StateUpdateResult::CHANGED;
-    });
-    _fsPersistence.writeToFS();
-  }
-#endif
-
   reconfigureWiFiConnection();
 }
 
@@ -109,10 +94,6 @@ void WiFiSettingsService::manageSTA() {
       WiFi.hostname(_state.hostname);
 #endif
     }
-    // Mobile hotspots are more reliable with WiFi power-save off (ESP32).
-#ifdef ESP32
-    WiFi.setSleep(false);
-#endif
     // attempt to connect to the network
     WiFi.begin(_state.ssid.c_str(), _state.password.c_str());
   }
