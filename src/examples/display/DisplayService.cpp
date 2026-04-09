@@ -1,4 +1,6 @@
 #include <examples/display/DisplayService.h>
+#include <Wire.h>
+#include <cstdlib>
 
 DisplayService::DisplayService(AsyncWebServer* server,
                                      SecurityManager* securityManager,
@@ -98,6 +100,11 @@ void DisplayService::begin() {
   _state.serialBleServiceUuid = "";
   _state.serialBleCharUuid = "";
   
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32)
+  Wire.setPins(DISPLAY_I2C_SDA, DISPLAY_I2C_SCL);
+  Serial.printf("[Display] I2C SDA=GPIO%u SCL=GPIO%u\n", (unsigned)DISPLAY_I2C_SDA, (unsigned)DISPLAY_I2C_SCL);
+#endif
+
   // Initialize LCD with current I2C address
   _lcd = new LiquidCrystal_I2C(_state.i2cAddress, 16, 2);
   _lcd->init();
@@ -105,12 +112,24 @@ void DisplayService::begin() {
   
   // Display welcome message
   onConfigUpdated();
+
+#if defined(ESP32) && (defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32))
+  Serial1.begin(9600, SERIAL_8N1, DISPLAY_SCALE_UART_RX, DISPLAY_SCALE_UART_TX);
+  _uartRxBuffer.reserve(200);
+  Serial.printf("[Display] Scale UART Serial1 @ %lu baud RX=GPIO%d TX=GPIO%d\n",
+                9600UL,
+                DISPLAY_SCALE_UART_RX,
+                DISPLAY_SCALE_UART_TX);
+#endif
 }
 
 void DisplayService::loop() {
   if (_wsClient) {
     _wsClient->loop();
   }
+#if defined(ESP32) && (defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32))
+  pollScaleUart();
+#endif
 }
 
 void DisplayService::onConfigUpdated() {
@@ -129,12 +148,34 @@ void DisplayService::onConfigUpdated() {
     lastAddress = state.i2cAddress;
   }
   
-  // Update display content
+  // Build combined text from whatever updated state (REST / WebSocket / MQTT / bridge).
+  String combined = state.line1;
+  combined.trim();
+  String part2 = state.line2;
+  part2.trim();
+  if (part2.length() > 0) {
+    if (combined.length() > 0) {
+      combined += " ";
+    }
+    combined += part2;
+  }
+
+  String lcdRow1;
+  String lcdRow2;
+  String kgLine;
+  if (tryExtractWeightInKgLine(combined, kgLine)) {
+    lcdRow1 = formatCentered16("Weight");
+    lcdRow2 = formatCentered16(kgLine);
+  } else {
+    lcdRow1 = formatCentered16(state.line1);
+    lcdRow2 = formatCentered16(state.line2);
+  }
+
   _lcd->clear();
   _lcd->setCursor(0, 0);
-  _lcd->print(state.line1);
+  _lcd->print(lcdRow1);
   _lcd->setCursor(0, 1);
-  _lcd->print(state.line2);
+  _lcd->print(lcdRow2);
   
   // Control backlight
   if (state.backlight) {
@@ -195,14 +236,12 @@ void DisplayService::configureBle() {
 
 void DisplayService::onSerialDataReceived(const String& lastLine, const char* source) {
   Serial.printf("[Display] Received from %s: %s\n", source, lastLine.c_str());
-  
-  // Split line across two rows if needed (16 chars per row)
-  _state.line1 = lastLine.substring(0, 16);
-  _state.line2 = lastLine.length() > 16 ? lastLine.substring(16, 32) : "";
-  
-  // Pad with spaces to clear previous content
-  while (_state.line1.length() < 16) _state.line1 += " ";
-  while (_state.line2.length() < 16) _state.line2 += " ";
+
+  // Normalize raw serial payload into a clean 16x2 view:
+  // row1: centered title, row2: centered weight in kg only.
+  String weightDisplay = extractWeightInKgDisplay(lastLine);
+  _state.line1 = formatCentered16("Weight");
+  _state.line2 = formatCentered16(weightDisplay);
   
   // Update LCD
   if (_lcd != nullptr) {
@@ -215,6 +254,149 @@ void DisplayService::onSerialDataReceived(const String& lastLine, const char* so
   
   // Broadcast state update to all channels
   update([](DisplayState& state) { return StateUpdateResult::CHANGED; }, "serial_bridge");
+}
+
+String DisplayService::formatCentered16(const String& value) {
+  String trimmed = value;
+  trimmed.trim();
+  if (trimmed.length() > 16) {
+    trimmed = trimmed.substring(0, 16);
+  }
+
+  int leftPadding = (16 - (int)trimmed.length()) / 2;
+  if (leftPadding < 0) {
+    leftPadding = 0;
+  }
+
+  String out = "";
+  while ((int)out.length() < leftPadding) {
+    out += " ";
+  }
+  out += trimmed;
+  while (out.length() < 16) {
+    out += " ";
+  }
+  return out;
+}
+
+bool DisplayService::tryExtractWeightInKgLine(const String& raw, String& outDisplay) {
+  String normalized = raw;
+  normalized.replace(",", ".");
+  normalized.toLowerCase();
+
+  double value = 0.0;
+  bool haveValue = false;
+  bool hasKgUnit = false;
+  bool hasGUnit = false;
+
+  auto parseNumberEndingAt = [&](int endInclusive) {
+    int start = endInclusive;
+    while (start >= 0) {
+      char c = normalized.charAt(start);
+      if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+') {
+        start--;
+      } else {
+        break;
+      }
+    }
+    start++;
+    if (start <= endInclusive) {
+      String token = normalized.substring(start, endInclusive + 1);
+      token.trim();
+      if (token.length() > 0) {
+        value = strtod(token.c_str(), nullptr);
+        haveValue = true;
+      }
+    }
+  };
+
+  int kgPos = normalized.indexOf("kg");
+  if (kgPos > 0) {
+    hasKgUnit = true;
+    parseNumberEndingAt(kgPos - 1);
+  }
+
+  if (!haveValue) {
+    for (int i = 1; i < normalized.length(); i++) {
+      if (normalized.charAt(i) == 'g' && normalized.charAt(i - 1) != 'k') {
+        hasGUnit = true;
+        parseNumberEndingAt(i - 1);
+        if (haveValue) {
+          break;
+        }
+      }
+    }
+  }
+
+  if (!haveValue) {
+    String token = "";
+    for (int i = 0; i < normalized.length(); i++) {
+      char c = normalized.charAt(i);
+      if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+') {
+        token += c;
+      } else if (token.length() > 0) {
+        value = strtod(token.c_str(), nullptr);
+        haveValue = true;
+        break;
+      }
+    }
+    if (!haveValue && token.length() > 0) {
+      value = strtod(token.c_str(), nullptr);
+      haveValue = true;
+    }
+  }
+
+  if (!haveValue) {
+    return false;
+  }
+
+  double kg = value;
+  if (hasGUnit) {
+    kg = value / 1000.0;
+  } else if (!hasKgUnit) {
+    // No explicit unit: treat large values as grams (common scale payload format).
+    if (value >= 100.0) {
+      kg = value / 1000.0;
+    }
+  }
+
+  char buf[24];
+  snprintf(buf, sizeof(buf), "%.0f kg", kg);
+  outDisplay = String(buf);
+  return true;
+}
+
+String DisplayService::extractWeightInKgDisplay(const String& raw) {
+  String out;
+  if (tryExtractWeightInKgLine(raw, out)) {
+    return out;
+  }
+  return "-- kg";
+}
+
+void DisplayService::pollScaleUart() {
+#if !defined(ESP32) || (!defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32))
+  return;
+#else
+  while (Serial1.available()) {
+    int ch = Serial1.read();
+    if (ch < 0) {
+      break;
+    }
+    char c = (char)ch;
+    if (c == '\r' || c == '\n') {
+      _uartRxBuffer.trim();
+      if (_uartRxBuffer.length() > 0) {
+        onSerialDataReceived(_uartRxBuffer, "uart");
+      }
+      _uartRxBuffer = "";
+      continue;
+    }
+    if (_uartRxBuffer.length() < 200) {
+      _uartRxBuffer += c;
+    }
+  }
+#endif
 }
 
 void DisplayService::handleBridgeModeChange() {

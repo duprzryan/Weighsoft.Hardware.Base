@@ -20,6 +20,26 @@
 #define DISPLAY_ENDPOINT_PATH "/rest/display"
 #define DISPLAY_SOCKET_PATH "/ws/display"
 
+// Allow longer combined scale payloads in state; LCD still renders 16x2 after formatting.
+#define DISPLAY_LINE_MAX_CHARS 48
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define DISPLAY_SCALE_UART_RX 18
+#define DISPLAY_SCALE_UART_TX 17
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+#define DISPLAY_SCALE_UART_RX 16
+#define DISPLAY_SCALE_UART_TX 17
+#endif
+
+// I2C pins for the LCD backpack. Wire.setPins() must run before LiquidCrystal_I2C::init() (it calls Wire.begin()).
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define DISPLAY_I2C_SDA 8
+#define DISPLAY_I2C_SCL 9
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+#define DISPLAY_I2C_SDA 21
+#define DISPLAY_I2C_SCL 22
+#endif
+
 class DisplayState {
  public:
   String line1;
@@ -54,14 +74,14 @@ class DisplayState {
     bool changed = false;
     
     String newLine1 = root["line1"] | "";
-    if (newLine1.length() > 16) newLine1 = newLine1.substring(0, 16);
+    if (newLine1.length() > DISPLAY_LINE_MAX_CHARS) newLine1 = newLine1.substring(0, DISPLAY_LINE_MAX_CHARS);
     if (state.line1 != newLine1) {
       state.line1 = newLine1;
       changed = true;
     }
     
     String newLine2 = root["line2"] | "";
-    if (newLine2.length() > 16) newLine2 = newLine2.substring(0, 16);
+    if (newLine2.length() > DISPLAY_LINE_MAX_CHARS) newLine2 = newLine2.substring(0, DISPLAY_LINE_MAX_CHARS);
     if (state.line2 != newLine2) {
       state.line2 = newLine2;
       changed = true;
@@ -149,6 +169,7 @@ class DisplayService : public StatefulService<DisplayState> {
   // Serial bridge - WebSocket client
   WebSocketsClient* _wsClient;
   String _currentMqttSub;
+  String _uartRxBuffer;
 
   // Inline MQTT configuration - single-layer pattern
   String _mqttBasePath;
@@ -174,6 +195,10 @@ class DisplayService : public StatefulService<DisplayState> {
 
   void configureMqtt();
   void onConfigUpdated();
+  String formatCentered16(const String& value);
+  bool tryExtractWeightInKgLine(const String& raw, String& outDisplay);
+  String extractWeightInKgDisplay(const String& raw);
+  void pollScaleUart();
   
   // Serial bridge handlers
   void onSerialDataReceived(const String& lastLine, const char* source);

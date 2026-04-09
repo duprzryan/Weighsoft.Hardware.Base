@@ -87,7 +87,7 @@ const DisplayControl: FC = () => {
         variant="outlined"
         value={data.line1 || ''}
         onChange={(e) => updateField('line1', e.target.value)}
-        helperText={`${line1Length}/16 characters${line1Length > 16 ? ' (will be truncated)' : ''}`}
+        helperText={`${line1Length}/48 characters${line1Length > 48 ? ' (will be truncated)' : ''}`}
         sx={{ mb: 2 }}
       />
 
@@ -97,7 +97,7 @@ const DisplayControl: FC = () => {
         variant="outlined"
         value={data.line2 || ''}
         onChange={(e) => updateField('line2', e.target.value)}
-        helperText={`${line2Length}/16 characters${line2Length > 16 ? ' (will be truncated)' : ''}`}
+        helperText={`${line2Length}/48 characters${line2Length > 48 ? ' (will be truncated)' : ''}`}
         sx={{ mb: 2 }}
       />
 
