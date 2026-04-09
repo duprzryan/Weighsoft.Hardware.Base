@@ -1,3 +1,4 @@
+factory_settings.local.ini
 .pio
 .clang_complete
 .gcc-flags.json

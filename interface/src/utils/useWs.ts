@@ -36,9 +36,17 @@ export const useWs = <D>(wsUrl: string, wsThrottle: number = 100) => {
           clientId.current = message.id;
           break;
         case "payload":
-          if (clientId.current) {
-            setData((existingData) => (clientId.current === message.origin_id && existingData) || message.payload);
-          }
+          setData((existingData) => {
+            // Apply server state even if the "id" message has not arrived yet (ordering / reconnect).
+            if (!clientId.current) {
+              return message.payload;
+            }
+            // Drop only our own round-trip echo when we already hold local state.
+            if (clientId.current === message.origin_id && existingData !== undefined) {
+              return existingData;
+            }
+            return message.payload;
+          });
           break;
       }
     }

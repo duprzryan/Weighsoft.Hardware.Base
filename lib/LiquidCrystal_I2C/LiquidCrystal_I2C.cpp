@@ -23,7 +23,13 @@ inline void LiquidCrystal_I2C::write(uint8_t value) {
 #endif
 #include "Wire.h"
 
+int8_t LiquidCrystal_I2C::sWireSda = -1;
+int8_t LiquidCrystal_I2C::sWireScl = -1;
 
+void LiquidCrystal_I2C::setWirePins(int8_t sda, int8_t scl) {
+  sWireSda = sda;
+  sWireScl = scl;
+}
 
 // When the display powers up, it is configured as follows:
 //
@@ -61,11 +67,20 @@ void LiquidCrystal_I2C::init(){
 	init_priv();
 }
 
-void LiquidCrystal_I2C::init_priv()
-{
-	Wire.begin();
-	_displayfunction = LCD_4BITMODE | LCD_1LINE | LCD_5x8DOTS;
-	begin(_cols, _rows);  
+void LiquidCrystal_I2C::init_priv() {
+  if (sWireSda >= 0 && sWireScl >= 0) {
+    Wire.begin(sWireSda, sWireScl);
+  } else {
+#if defined(DISPLAY_I2C_SDA) && defined(DISPLAY_I2C_SCL)
+    Wire.begin(DISPLAY_I2C_SDA, DISPLAY_I2C_SCL);
+#else
+    Wire.begin();
+#endif
+  }
+  Wire.setClock(100000);
+  _displayfunction = LCD_4BITMODE | LCD_1LINE | LCD_5x8DOTS;
+  delay(200);
+  begin(_cols, _rows);
 }
 
 void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize) {
@@ -85,8 +100,8 @@ void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize) {
 	delay(50); 
   
 	// Now we pull both RS and R/W low to begin commands
-	expanderWrite(_backlightval);	// reset expanderand turn backlight off (Bit 8 =1)
-	delay(1000);
+	expanderWrite(_backlightval);  // reset expander; backlight off until later
+	delay(50);
 
   	//put the LCD into 4 bit mode
 	// this is according to the hitachi HD44780 datasheet
@@ -264,10 +279,19 @@ void LiquidCrystal_I2C::write4bits(uint8_t value) {
 	pulseEnable(value);
 }
 
-void LiquidCrystal_I2C::expanderWrite(uint8_t _data){                                        
-	Wire.beginTransmission(_Addr);
-	printIIC((int)(_data) | _backlightval);
-	Wire.endTransmission();   
+void LiquidCrystal_I2C::expanderWrite(uint8_t _data) {
+  Wire.beginTransmission(_Addr);
+  uint8_t out;
+#if DISPLAY_LCD_PCF_LAYOUT == 1
+  uint8_t n = (uint8_t)((_data >> 4) & 0x0F);
+  uint8_t rs = (_data & Rs) ? (uint8_t)0x10 : (uint8_t)0;
+  uint8_t en = (_data & En) ? (uint8_t)0x40 : (uint8_t)0;
+  out = (uint8_t)(n | rs | en | _backlightval);
+#else
+  out = (uint8_t)((unsigned)_data | _backlightval);
+#endif
+  printIIC(out);
+  Wire.endTransmission();
 }
 
 void LiquidCrystal_I2C::pulseEnable(uint8_t _data){

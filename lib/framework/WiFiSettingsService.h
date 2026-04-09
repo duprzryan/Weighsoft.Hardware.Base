@@ -19,6 +19,10 @@
 #define FACTORY_WIFI_HOSTNAME "#{platform}-#{unique_id}"
 #endif
 
+#ifndef FACTORY_WIFI_OVERRIDE_STORED
+#define FACTORY_WIFI_OVERRIDE_STORED 0
+#endif
+
 #define WIFI_SETTINGS_FILE "/config/wifiSettings.json"
 #define WIFI_SETTINGS_SERVICE_PATH "/rest/wifiSettings"
 

@@ -44,17 +44,35 @@
 #define LCD_5x10DOTS 0x04
 #define LCD_5x8DOTS 0x00
 
-// flags for backlight control
-#define LCD_BACKLIGHT 0x08
+// 0 = YwRobot/DFRobot style (P0=RS,P1=RW,P2=EN,P3=BL,P4–P7=D4–D7).
+// 1 = common clone (P0–P3=D4–D7, P4=RS, P5=RW, P6=EN, P7=BL) — fixes “top row blocks, line 2 blank”.
+#ifndef DISPLAY_LCD_PCF_LAYOUT
+#define DISPLAY_LCD_PCF_LAYOUT 0
+#endif
+
+#if DISPLAY_LCD_PCF_LAYOUT == 1
+#ifndef DISPLAY_LCD_BACKLIGHT_MASK
+#define DISPLAY_LCD_BACKLIGHT_MASK 0x80
+#endif
+#else
+#ifndef DISPLAY_LCD_BACKLIGHT_MASK
+#define DISPLAY_LCD_BACKLIGHT_MASK 0x08
+#endif
+#endif
+#define LCD_BACKLIGHT DISPLAY_LCD_BACKLIGHT_MASK
 #define LCD_NOBACKLIGHT 0x00
 
-#define En B00000100  // Enable bit
-#define Rw B00000010  // Read/Write bit
-#define Rs B00000001  // Register select bit
+// Internal bit positions used by this driver before expanderWrite() maps them for layout 1.
+#define En 0x04
+#define Rw 0x02
+#define Rs 0x01
 
 class LiquidCrystal_I2C : public Print {
-public:
-  LiquidCrystal_I2C(uint8_t lcd_Addr,uint8_t lcd_cols,uint8_t lcd_rows);
+ public:
+  /** Use before init(); -1,-1 uses DISPLAY_I2C_* macros or default Wire pins. */
+  static void setWirePins(int8_t sda, int8_t scl);
+
+  LiquidCrystal_I2C(uint8_t lcd_Addr, uint8_t lcd_cols, uint8_t lcd_rows);
   void begin(uint8_t cols, uint8_t rows, uint8_t charsize = LCD_5x8DOTS );
   void clear();
   void home();
@@ -111,7 +129,10 @@ void draw_horizontal_graph(uint8_t row, uint8_t column, uint8_t len,  uint8_t pi
 void draw_vertical_graph(uint8_t row, uint8_t column, uint8_t len,  uint8_t pixel_col_end);
 	 
 
-private:
+ private:
+  static int8_t sWireSda;
+  static int8_t sWireScl;
+
   void init_priv();
   void send(uint8_t, uint8_t);
   void write4bits(uint8_t);

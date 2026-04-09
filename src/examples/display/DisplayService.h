@@ -5,8 +5,10 @@
 #include <MqttPubSub.h>
 #include <WebSocketTxRx.h>
 #include <SettingValue.h>
-#include <LiquidCrystal_I2C.h>
 #include <WebSocketsClient.h>
+#include <Wire.h>
+#include <hd44780.h>
+#include <hd44780ioClass/hd44780_I2Cexp.h>
 
 #if FT_ENABLED(FT_BLE)
 #include <BlePubSub.h>
@@ -143,12 +145,13 @@ class DisplayService : public StatefulService<DisplayState> {
   WebSocketTxRx<DisplayState> _webSocket;
   AsyncMqttClient* _mqttClient;
 
-  // Hardware
-  LiquidCrystal_I2C* _lcd;
+  // Hardware (PCF8574 backpack: hd44780 tries autoconfig then known board profiles)
+  hd44780_I2Cexp* _lcd;
   
   // Serial bridge - WebSocket client
   WebSocketsClient* _wsClient;
   String _currentMqttSub;
+  unsigned long _lastWsReconnectAttemptMs = 0;
 
   // Inline MQTT configuration - single-layer pattern
   String _mqttBasePath;
@@ -173,7 +176,9 @@ class DisplayService : public StatefulService<DisplayState> {
 #endif
 
   void configureMqtt();
-  void onConfigUpdated();
+  void recreateLcd(uint8_t i2cAddr);
+  void onConfigUpdated(const String& originId);
+  static void normalizeSerialPayload(const String& raw, String& line1, String& line2);
   
   // Serial bridge handlers
   void onSerialDataReceived(const String& lastLine, const char* source);
