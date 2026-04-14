@@ -36,9 +36,12 @@ export const useWs = <D>(wsUrl: string, wsThrottle: number = 100) => {
           clientId.current = message.id;
           break;
         case "payload":
-          if (clientId.current) {
-            setData((existingData) => (clientId.current === message.origin_id && existingData) || message.payload);
-          }
+          setData((existingData) => {
+            if (!clientId.current) {
+              return message.payload;
+            }
+            return (clientId.current === message.origin_id && existingData) || message.payload;
+          });
           break;
       }
     }
@@ -80,7 +83,7 @@ export const useWs = <D>(wsUrl: string, wsThrottle: number = 100) => {
       onclose: () => {
         clientId.current = undefined;
         setConnected(false);
-        setData(undefined);
+        // Keep last payload so UIs (e.g. LCD preview) do not go blank while disconnected / reconnecting.
       },
     });
     ws.current = instance;

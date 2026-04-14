@@ -1,0 +1,15 @@
+---
+description: After firmware-affecting work, remind that flash is available; flash when user approves
+alwaysApply: true
+---
+
+# Firmware flash follow-up
+
+When a change **only takes effect on the device after flashing** (for example edits under `src/`, `lib/`, `platformio.ini`, `features.ini`, `factory_settings.ini`, or anything that alters the built firmware or LittleFS image), **end the response with a brief note** that:
+
+1. The project can be flashed from this environment (PlatformIO: `python -m platformio run -e <env> -t upload`, with `--upload-port COMx` if needed).
+2. You are **willing to run the upload** for them on request.
+
+If the user has **already asked you to flash** (e.g. “go ahead with the flash”, “flash it”, “upload”), **run the upload** after a successful build: follow **@.cursor/rules/platformio-upload.mdc** (kill Python processes first, then upload). Use `pio device list` when the COM port is unknown.
+
+If upload fails (busy COM, flash chip errors), report the outcome and suggest practical next steps (cable, port, BOOT/EN, disconnecting peripherals) without assuming the flash succeeded.

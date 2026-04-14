@@ -44,17 +44,17 @@
 #define LCD_5x10DOTS 0x04
 #define LCD_5x8DOTS 0x00
 
-// flags for backlight control
-#define LCD_BACKLIGHT 0x08
-#define LCD_NOBACKLIGHT 0x00
-
-#define En B00000100  // Enable bit
-#define Rw B00000010  // Read/Write bit
-#define Rs B00000001  // Register select bit
+// PCF8574 pinout is set at construction time (see pcf8574AltLayout):
+// false: P0=RS P1=RW P2=En P3=BL P4–P7=D4–D7 (YwRobot / FC-113).
+// true:  P0–P3=D4–D7, P4=RS P5=RW P6=En P7=BL (many QAPASS / generic backpacks).
 
 class LiquidCrystal_I2C : public Print {
 public:
-  LiquidCrystal_I2C(uint8_t lcd_Addr,uint8_t lcd_cols,uint8_t lcd_rows);
+  LiquidCrystal_I2C(uint8_t lcd_Addr,
+                    uint8_t lcd_cols,
+                    uint8_t lcd_rows,
+                    bool pcf8574AltLayout = false,
+                    bool backlightActiveHigh = true);
   void begin(uint8_t cols, uint8_t rows, uint8_t charsize = LCD_5x8DOTS );
   void clear();
   void home();
@@ -126,6 +126,12 @@ private:
   uint8_t _cols;
   uint8_t _rows;
   uint8_t _backlightval;
+  bool _pcf8574Alt;
+  /** If false, PCF8574 backlight pin is active-low (LED on when pin is LOW). */
+  bool _blActiveHigh;
+  uint8_t _rsMask;
+  uint8_t _enMask;
+  uint8_t _blMask;
 };
 
 #endif

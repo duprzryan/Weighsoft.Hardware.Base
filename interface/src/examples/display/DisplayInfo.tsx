@@ -10,15 +10,49 @@ import {
   List,
   ListItem,
   ListItemText,
+  Paper,
 } from '@mui/material';
 
-import { SectionContent } from '../../components';
+import { SectionContent, FormLoader } from '../../components';
+import { readDisplayData } from '../../api/display';
+import { DisplayData, EMPTY_DISPLAY_DATA } from '../../types/display';
+import { DISPLAY_SOCKET_PATH } from '../../api/endpoints';
+import { useRest, useWs } from '../../utils';
+import { LcdPreview } from './LcdPreview';
 
-const DisplayInfo: FC = () => (
+const DisplayInfo: FC = () => {
+  const { data: restData, errorMessage } = useRest<DisplayData>({
+    read: readDisplayData,
+    fallbackData: EMPTY_DISPLAY_DATA,
+  });
+  const { connected: wsConnected, data: wsData } = useWs<DisplayData>(DISPLAY_SOCKET_PATH, 200);
+  const data = wsData ?? restData;
+
+  return (
   <SectionContent title="Display" titleGutter>
     <Alert severity="info" sx={{ mb: 2 }}>
       Control a 2-row LCD display (YwRobot LCM1602) via REST, WebSocket, MQTT, and BLE.
     </Alert>
+
+    <Paper elevation={2} sx={{ p: 2, mb: 3, bgcolor: 'background.default' }}>
+      <Typography variant="subtitle2" gutterBottom color="text.primary">
+        Live display preview
+      </Typography>
+      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+        Live when this page has an open WebSocket ({wsConnected ? 'connected' : 'connecting…'}); otherwise the last
+        REST snapshot. Hardware is 16×2 characters.
+      </Typography>
+      {!data ? (
+        <FormLoader />
+      ) : (
+        <LcdPreview line1={data.line1 || ''} line2={data.line2 || ''} backlight={Boolean(data.backlight)} />
+      )}
+      {errorMessage && (
+        <Typography variant="body2" color="error" sx={{ mt: 1 }}>
+          {errorMessage}
+        </Typography>
+      )}
+    </Paper>
 
     <Typography variant="h6" gutterBottom>
       Features
@@ -147,6 +181,7 @@ const DisplayInfo: FC = () => (
       </ListItem>
     </List>
   </SectionContent>
-);
+  );
+};
 
 export default DisplayInfo;

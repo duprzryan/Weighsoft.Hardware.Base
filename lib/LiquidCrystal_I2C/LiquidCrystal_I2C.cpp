@@ -8,7 +8,7 @@
 
 #define printIIC(args)	Wire.write(args)
 inline size_t LiquidCrystal_I2C::write(uint8_t value) {
-	send(value, Rs);
+	send(value, _rsMask);
 	return 1;
 }
 
@@ -17,7 +17,7 @@ inline size_t LiquidCrystal_I2C::write(uint8_t value) {
 
 #define printIIC(args)	Wire.send(args)
 inline void LiquidCrystal_I2C::write(uint8_t value) {
-	send(value, Rs);
+	send(value, _rsMask);
 }
 
 #endif
@@ -44,12 +44,27 @@ inline void LiquidCrystal_I2C::write(uint8_t value) {
 // can't assume that its in that state when a sketch starts (and the
 // LiquidCrystal constructor is called).
 
-LiquidCrystal_I2C::LiquidCrystal_I2C(uint8_t lcd_Addr,uint8_t lcd_cols,uint8_t lcd_rows)
-{
+LiquidCrystal_I2C::LiquidCrystal_I2C(uint8_t lcd_Addr,
+                                   uint8_t lcd_cols,
+                                   uint8_t lcd_rows,
+                                   bool pcf8574AltLayout,
+                                   bool backlightActiveHigh) {
   _Addr = lcd_Addr;
   _cols = lcd_cols;
   _rows = lcd_rows;
-  _backlightval = LCD_NOBACKLIGHT;
+  _pcf8574Alt = pcf8574AltLayout;
+  _blActiveHigh = backlightActiveHigh;
+  if (_pcf8574Alt) {
+    _rsMask = 0x10;
+    _enMask = 0x40;
+    _blMask = 0x80;
+  } else {
+    _rsMask = 0x01;
+    _enMask = 0x04;
+    _blMask = 0x08;
+  }
+  // After _blMask is valid: start with backlight off until init/backlight() (active-low: BL pin high).
+  _backlightval = _blActiveHigh ? 0 : _blMask;
 }
 
 void LiquidCrystal_I2C::oled_init(){
@@ -63,9 +78,11 @@ void LiquidCrystal_I2C::init(){
 
 void LiquidCrystal_I2C::init_priv()
 {
+#if !defined(ARDUINO_ARCH_ESP32)
 	Wire.begin();
+#endif
 	_displayfunction = LCD_4BITMODE | LCD_1LINE | LCD_5x8DOTS;
-	begin(_cols, _rows);  
+	begin(_cols, _rows);
 }
 
 void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize) {
@@ -85,27 +102,31 @@ void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize) {
 	delay(50); 
   
 	// Now we pull both RS and R/W low to begin commands
-	expanderWrite(_backlightval);	// reset expanderand turn backlight off (Bit 8 =1)
-	delay(1000);
+	expanderWrite(_backlightval);
+	// HD44780: allow >4.1ms after power-up before 4-bit init; 1s was unnecessary and delayed first paint.
+	delay(50);
 
   	//put the LCD into 4 bit mode
 	// this is according to the hitachi HD44780 datasheet
 	// figure 24, pg 46
-	
-	  // we start in 8bit mode, try to set 4 bit mode
-   write4bits(0x03 << 4);
-   delayMicroseconds(4500); // wait min 4.1ms
-   
-   // second try
-   write4bits(0x03 << 4);
-   delayMicroseconds(4500); // wait min 4.1ms
-   
-   // third go!
-   write4bits(0x03 << 4); 
-   delayMicroseconds(150);
-   
-   // finally, set to 4-bit interface
-   write4bits(0x02 << 4); 
+
+  uint8_t nib3 = _pcf8574Alt ? (uint8_t)0x03 : (uint8_t)(0x03 << 4);
+  uint8_t nib2 = _pcf8574Alt ? (uint8_t)0x02 : (uint8_t)(0x02 << 4);
+
+  // we start in 8bit mode, try to set 4 bit mode
+  write4bits(nib3);
+  delayMicroseconds(4500);  // wait min 4.1ms
+
+  // second try
+  write4bits(nib3);
+  delayMicroseconds(4500);  // wait min 4.1ms
+
+  // third go!
+  write4bits(nib3);
+  delayMicroseconds(150);
+
+  // finally, set to 4-bit interface
+  write4bits(nib2);
 
 
 	// set # lines, font size, etc.
@@ -131,7 +152,12 @@ void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize) {
 /********** high level commands, for the user! */
 void LiquidCrystal_I2C::clear(){
 	command(LCD_CLEARDISPLAY);// clear display, set cursor position to zero
-	delayMicroseconds(2000);  // this command takes a long time!
+	// HD44780 busy up to ~1.64 ms; cheap I2C backpacks often need a little more margin.
+#if defined(ARDUINO_ARCH_ESP32)
+	delayMicroseconds(5000);
+#else
+	delayMicroseconds(2000);
+#endif
   if (_oled) setCursor(0,0);
 }
 
@@ -142,8 +168,8 @@ void LiquidCrystal_I2C::home(){
 
 void LiquidCrystal_I2C::setCursor(uint8_t col, uint8_t row){
 	int row_offsets[] = { 0x00, 0x40, 0x14, 0x54 };
-	if ( row > _numlines ) {
-		row = _numlines-1;    // we count rows starting w/0
+	if (row >= _numlines) {
+		row = _numlines - 1;  // we count rows starting w/0
 	}
 	command(LCD_SETDDRAMADDR | (col + row_offsets[row]));
 }
@@ -231,13 +257,13 @@ void LiquidCrystal_I2C::createChar(uint8_t location, const char *charmap) {
 
 // Turn the (optional) backlight off/on
 void LiquidCrystal_I2C::noBacklight(void) {
-	_backlightval=LCD_NOBACKLIGHT;
-	expanderWrite(0);
+  _backlightval = _blActiveHigh ? 0 : _blMask;
+  expanderWrite(0);
 }
 
 void LiquidCrystal_I2C::backlight(void) {
-	_backlightval=LCD_BACKLIGHT;
-	expanderWrite(0);
+  _backlightval = _blActiveHigh ? _blMask : 0;
+  expanderWrite(0);
 }
 
 
@@ -253,10 +279,17 @@ inline void LiquidCrystal_I2C::command(uint8_t value) {
 
 // write either command or data
 void LiquidCrystal_I2C::send(uint8_t value, uint8_t mode) {
-	uint8_t highnib=value&0xf0;
-	uint8_t lownib=(value<<4)&0xf0;
-       write4bits((highnib)|mode);
-	write4bits((lownib)|mode); 
+  if (_pcf8574Alt) {
+    uint8_t highnib = (value >> 4) & 0x0F;
+    uint8_t lownib = value & 0x0F;
+    write4bits(highnib | mode);
+    write4bits(lownib | mode);
+  } else {
+    uint8_t highnib = value & 0xf0;
+    uint8_t lownib = (value << 4) & 0xf0;
+    write4bits(highnib | mode);
+    write4bits(lownib | mode);
+  }
 }
 
 void LiquidCrystal_I2C::write4bits(uint8_t value) {
@@ -264,19 +297,31 @@ void LiquidCrystal_I2C::write4bits(uint8_t value) {
 	pulseEnable(value);
 }
 
-void LiquidCrystal_I2C::expanderWrite(uint8_t _data){                                        
-	Wire.beginTransmission(_Addr);
-	printIIC((int)(_data) | _backlightval);
-	Wire.endTransmission();   
+void LiquidCrystal_I2C::expanderWrite(uint8_t _data) {
+  const int value = (int)((uint8_t)_data | (uint8_t)_backlightval);
+  for (int attempt = 0; attempt < 5; attempt++) {
+    Wire.beginTransmission(_Addr);
+    printIIC(value);
+    if (Wire.endTransmission() == 0) {
+      return;
+    }
+#if defined(ARDUINO_ARCH_ESP32)
+    delayMicroseconds(500);
+#endif
+  }
 }
 
-void LiquidCrystal_I2C::pulseEnable(uint8_t _data){
-	expanderWrite(_data | En);	// En high
-	delayMicroseconds(1);		// enable pulse must be >450ns
-	
-	expanderWrite(_data & ~En);	// En low
-	delayMicroseconds(50);		// commands need > 37us to settle
-} 
+void LiquidCrystal_I2C::pulseEnable(uint8_t _data) {
+  expanderWrite(_data | _enMask);  // En high
+  delayMicroseconds(1);             // enable pulse must be >450ns
+
+  expanderWrite(_data & ~_enMask);  // En low
+#if defined(ARDUINO_ARCH_ESP32)
+  delayMicroseconds(300);  // marginal backpacks / long wires on ESP32
+#else
+  delayMicroseconds(100);
+#endif
+}
 
 
 // Alias functions
